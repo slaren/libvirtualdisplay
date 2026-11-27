@@ -84,9 +84,31 @@ static const u64 vkms_format_modifiers[] = {
 	DRM_FORMAT_MOD_INVALID,
 };
 
+/*
+ * A cursor plane advertises only linear ARGB8888/XRGB8888. The other planes
+ * offer the render GPU's tiled layouts, which would make a compositor render
+ * the cursor on the GPU into a buffer the host's KMS capture cannot map, and
+ * KWin does not fill a tiled cursor buffer on this device at all. Linear-only
+ * sends the compositor's cursor through its CPU path, which both works and
+ * can be read back directly.
+ */
+static const u32 vkms_cursor_formats[] = {
+	DRM_FORMAT_ARGB8888,
+	DRM_FORMAT_XRGB8888,
+};
+
+static const u64 vkms_cursor_format_modifiers[] = {
+	DRM_FORMAT_MOD_LINEAR,
+	DRM_FORMAT_MOD_INVALID,
+};
+
 static bool vkms_format_mod_supported(struct drm_plane *plane, u32 format,
 				      u64 modifier)
 {
+	if (plane->type == DRM_PLANE_TYPE_CURSOR)
+		return modifier == DRM_FORMAT_MOD_LINEAR ||
+		       modifier == DRM_FORMAT_MOD_INVALID;
+
 	if (modifier == DRM_FORMAT_MOD_LINEAR)
 		return true;
 
@@ -323,11 +345,17 @@ struct vkms_plane *vkms_plane_init(struct vkms_device *vkmsdev,
 	struct drm_device *dev = &vkmsdev->drm;
 	struct vkms_plane *plane;
 
+	const enum drm_plane_type type = vkms_config_plane_get_type(plane_cfg);
+	const bool cursor = type == DRM_PLANE_TYPE_CURSOR;
+
 	plane = drmm_universal_plane_alloc(dev, struct vkms_plane, base, 0,
 					   &vkms_plane_funcs,
-					   vkms_formats, ARRAY_SIZE(vkms_formats),
-					   vkms_format_modifiers,
-					   vkms_config_plane_get_type(plane_cfg),
+					   cursor ? vkms_cursor_formats : vkms_formats,
+					   cursor ? ARRAY_SIZE(vkms_cursor_formats) :
+						    ARRAY_SIZE(vkms_formats),
+					   cursor ? vkms_cursor_format_modifiers :
+						    vkms_format_modifiers,
+					   type,
 					   NULL);
 	if (IS_ERR(plane))
 		return plane;
