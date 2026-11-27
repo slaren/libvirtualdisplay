@@ -12,6 +12,8 @@ DRM_MODULE="vibeshine_drm"
 DRM_BACKEND="vibeshine-drm"
 CONNECTOR_STATUS_CONNECTED=1
 CONNECTOR_STATUS_DISCONNECTED=2
+# DRM_PLANE_TYPE_CURSOR, as the configfs "type" attribute takes it.
+PLANE_TYPE_CURSOR=2
 
 # These are reset to the production path by main(). Keeping path setup in one
 # function lets the shell tests source this file and use a disposable tree.
@@ -225,7 +227,7 @@ resource_name_is_managed() {
 
   for ((index = 0; index < VKMS_OUTPUT_COUNT; ++index)); do
     case "$group:$name" in
-      "planes:plane${index}" | "crtcs:crtc${index}" | "encoders:encoder${index}")
+      "planes:plane${index}" | "planes:cursor${index}" | "crtcs:crtc${index}" | "encoders:encoder${index}")
         return 0
         ;;
       "connectors:Virtual-$((index + 1))")
@@ -336,6 +338,8 @@ cleanup_is_safe() {
     link_directory_is_managed \
       "$VKMS_DEVICE_DIR/planes/plane${index}/possible_crtcs" "crtc${index}" || return 1
     link_directory_is_managed \
+      "$VKMS_DEVICE_DIR/planes/cursor${index}/possible_crtcs" "crtc${index}" || return 1
+    link_directory_is_managed \
       "$VKMS_DEVICE_DIR/encoders/encoder${index}/possible_crtcs" "crtc${index}" || return 1
     link_directory_is_managed \
       "$VKMS_DEVICE_DIR/connectors/Virtual-$((index + 1))/possible_encoders" "encoder${index}" || return 1
@@ -419,6 +423,8 @@ remove_pool() {
       "$VKMS_DEVICE_DIR/encoders/encoder${index}/possible_crtcs/crtc${index}" || rc=1
     remove_link_if_present \
       "$VKMS_DEVICE_DIR/planes/plane${index}/possible_crtcs/crtc${index}" || rc=1
+    remove_link_if_present \
+      "$VKMS_DEVICE_DIR/planes/cursor${index}/possible_crtcs/crtc${index}" || rc=1
   done
   ((rc == 0)) || return "$rc"
 
@@ -426,6 +432,7 @@ remove_pool() {
     remove_configfs_item "$VKMS_DEVICE_DIR/connectors/Virtual-$((index + 1))" connector || rc=1
     remove_configfs_item "$VKMS_DEVICE_DIR/encoders/encoder${index}" encoder || rc=1
     remove_configfs_item "$VKMS_DEVICE_DIR/planes/plane${index}" plane || rc=1
+    remove_configfs_item "$VKMS_DEVICE_DIR/planes/cursor${index}" plane || rc=1
     remove_configfs_item "$VKMS_DEVICE_DIR/crtcs/crtc${index}" crtc || rc=1
   done
   ((rc == 0)) || return "$rc"
@@ -488,7 +495,7 @@ validate_link() {
 }
 
 validate_topology() {
-  local index plane crtc encoder connector
+  local index plane cursor crtc encoder connector
 
   validate_device_layout || return 1
   cleanup_is_safe || return 1
@@ -511,6 +518,18 @@ validate_topology() {
       return 1
     fi
     validate_link "$plane/possible_crtcs/crtc${index}" "$crtc" || return 1
+    # A cursor plane lets the compositor keep the pointer out of the exported primary
+    # framebuffer, so the host can hand it to a client that draws its own. Pools made before
+    # it existed have none; they stay valid and gain one the next time the pool is built.
+    cursor="$VKMS_DEVICE_DIR/planes/cursor${index}"
+    if [[ -e "$cursor" || -L "$cursor" ]]; then
+      if [[ ! -d "$cursor" || -L "$cursor" ]]; then
+        error "VKMS cursor plane ${index} is not a directory: ${cursor}"
+        return 1
+      fi
+      attribute_equals "$cursor/type" "$PLANE_TYPE_CURSOR" || return 1
+      validate_link "$cursor/possible_crtcs/crtc${index}" "$crtc" || return 1
+    fi
     validate_link "$encoder/possible_crtcs/crtc${index}" "$crtc" || return 1
     validate_link "$connector/possible_encoders/encoder${index}" "$encoder" || return 1
   done
@@ -537,6 +556,8 @@ create_pipeline_items() {
   for ((index = 0; index < VKMS_OUTPUT_COUNT; ++index)); do
     create_configfs_item "$VKMS_DEVICE_DIR/planes/plane${index}" plane || return 1
     write_attribute "$VKMS_DEVICE_DIR/planes/plane${index}/type" 1 || return 1
+    create_configfs_item "$VKMS_DEVICE_DIR/planes/cursor${index}" plane || return 1
+    write_attribute "$VKMS_DEVICE_DIR/planes/cursor${index}/type" "$PLANE_TYPE_CURSOR" || return 1
   done
   for ((index = 0; index < VKMS_OUTPUT_COUNT; ++index)); do
     create_configfs_item "$VKMS_DEVICE_DIR/crtcs/crtc${index}" crtc || return 1
@@ -563,6 +584,7 @@ create_pipeline_links() {
     connector="$VKMS_DEVICE_DIR/connectors/Virtual-$((index + 1))"
 
     ln -s -- "$crtc" "$plane/possible_crtcs/crtc${index}" || return 1
+    ln -s -- "$crtc" "$VKMS_DEVICE_DIR/planes/cursor${index}/possible_crtcs/crtc${index}" || return 1
     ln -s -- "$crtc" "$encoder/possible_crtcs/crtc${index}" || return 1
     ln -s -- "$encoder" "$connector/possible_encoders/encoder${index}" || return 1
   done

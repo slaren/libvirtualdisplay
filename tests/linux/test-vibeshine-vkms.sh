@@ -122,6 +122,10 @@ for ((pipeline = 0; pipeline < VKMS_OUTPUT_COUNT; ++pipeline)); do
   connector="$VKMS_DEVICE_DIR/connectors/Virtual-$((pipeline + 1))"
 
   assert_file_value "$plane/type" 1
+  # Each pipeline also has a cursor plane, so KWin keeps the pointer out of the primary
+  # framebuffer that the capture exports.
+  assert_file_value "$VKMS_DEVICE_DIR/planes/cursor${pipeline}/type" "$PLANE_TYPE_CURSOR"
+  assert_link_target "$VKMS_DEVICE_DIR/planes/cursor${pipeline}/possible_crtcs/crtc${pipeline}" "$crtc"
   assert_file_value "$crtc/writeback" 0
   assert_file_value "$connector/status" "$CONNECTOR_STATUS_DISCONNECTED"
   assert_file_value "$connector/requested_mode" "0 0 0"
@@ -175,7 +179,9 @@ for group in planes crtcs encoders connectors; do
     [[ -e "$entry" || -L "$entry" ]] || continue
     ((count += 1))
   done
-  [[ $count -eq $VKMS_OUTPUT_COUNT ]] || fail "${group}: expected ${VKMS_OUTPUT_COUNT} items after restart, found ${count}"
+  expected=$VKMS_OUTPUT_COUNT
+  [[ "$group" == planes ]] && expected=$((VKMS_OUTPUT_COUNT * 2))  # primary + cursor per pipeline
+  [[ $count -eq $expected ]] || fail "${group}: expected ${expected} items after restart, found ${count}"
 done
 
 response=$(printf 'disconnect Virtual-2\n' | control_connection 0) || fail "root handoff disconnect failed"
@@ -383,6 +389,24 @@ stop_pool || fail "manual stop pool removal failed"
 [[ ! -e "$LEASE_ROOT/Virtual-4.owner" ]] || fail "manual stop left a connector ownership lease behind"
 
 remove_pool || fail "idempotent pool removal failed"
+
+# A pool built before cursor planes existed may still be owned by a live compositor during a
+# package update: it must stay valid and be retained, not rebuilt underneath KWin.
+ensure_display_backend >/dev/null || fail "backend selection for the cursor-less fixture failed"
+remove_pool >/dev/null || fail "cursor-less fixture cleanup failed"
+create_pool >/dev/null || fail "cursor-less fixture creation failed"
+for ((pipeline = 0; pipeline < VKMS_OUTPUT_COUNT; ++pipeline)); do
+  cursor="$VKMS_DEVICE_DIR/planes/cursor${pipeline}"
+  unlink -- "$cursor/possible_crtcs/crtc${pipeline}" || fail "could not strip cursor link ${pipeline}"
+  prepare_fake_item_for_removal "$cursor" plane
+  rmdir -- "$cursor" || fail "could not strip cursor plane ${pipeline}"
+done
+validate_topology || fail "a pool without cursor planes was rejected"
+retained=$(create_pool 2>&1) || fail "a pool without cursor planes was not retained"
+[[ "$retained" == *"retained without reprovisioning"* ]] || fail "a pool without cursor planes was rebuilt: ${retained}"
+[[ ! -e "$VKMS_DEVICE_DIR/planes/cursor0" ]] || fail "cursor planes were added to a live pool"
+remove_pool >/dev/null || fail "a pool without cursor planes could not be removed"
+[[ ! -e "$VKMS_DEVICE_DIR" ]] || fail "cursor-less pool removal left the device behind"
 
 # Unsupported systems fail without silently creating a CPU-backed stock-VKMS pool.
 rmdir -- "$VKMS_CONFIGFS_ROOT"
